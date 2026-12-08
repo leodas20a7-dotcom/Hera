@@ -39,7 +39,7 @@ const csvEscape = (val) => {
   return s;
 };
 
-export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, logistics }) {
+export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, logistics, onEditRow }) {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [movementFilter, setMovementFilter] = useState('ALL'); // 'ALL' | 'IN' | 'OUT'
@@ -74,9 +74,11 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
         lotNo: req.docNo || '',
         rateType: logistics?.id === 'kern' ? 'Weekly' : 'Daily',
         unit: req.unit || defaultUnit,
-        subUom: '',
+        subUom: req.subUom || (String(req.remarks || '').match(/SubUOM:\s*([^|]+)/i)?.[1]?.trim() || ''),
         inQty: qty,
-        outQty: 0
+        outQty: 0,
+        sourceType: 'inward',
+        sourceRecord: req
       });
     });
 
@@ -99,7 +101,9 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
         unit: s.unit || defaultUnit,
         subUom: s.subUom || '',
         inQty: qty,
-        outQty: 0
+        outQty: 0,
+        sourceType: 'stock',
+        sourceRecord: s
       });
     });
 
@@ -128,7 +132,9 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
           unit: it.unit || defaultUnit,
           subUom: cleanDash(it.count),
           inQty: 0,
-          outQty: qty
+          outQty: qty,
+          sourceType: 'delivery',
+          sourceRecord: note
         });
       });
     });
@@ -353,20 +359,110 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
     URL.revokeObjectURL(url);
   };
 
+  const buildGroupedPdfGroups = (rows, { mode }) => {
+    const groups = [];
+    let currentGroup = null;
+
+    const flushGroup = () => {
+      if (!currentGroup) return;
+      const groupRows = [
+        {
+          type: 'groupHeader',
+          id: `hdr-${currentGroup.key}`,
+          docNo: currentGroup.docNo,
+          txDate: currentGroup.txDate
+        },
+        ...currentGroup.items.map((item) => ({ type: 'item', ...item })),
+        {
+          type: 'subtotal',
+          id: `sub-${currentGroup.key}`,
+          inSum: currentGroup.inSum,
+          outSum: currentGroup.outSum,
+          closing: mode === 'closingDetail' ? currentGroup.closingSum : currentGroup.lastClosing
+        }
+      ];
+      groups.push(groupRows);
+      currentGroup = null;
+    };
+
+    rows.forEach((r, idx) => {
+      const docNo = r.grnNo || r.voucherNo || '—';
+      const baseKey =
+        mode === 'closingDetail'
+          ? `${docNo}|${r.txDate || ''}`
+          : `${docNo}|${r.movementGroup}|${r.txDate || ''}`;
+      if (!currentGroup || currentGroup.baseKey !== baseKey) {
+        flushGroup();
+        currentGroup = {
+          baseKey,
+          key: `${baseKey}-${idx}`,
+          docNo,
+          txDate: r.txDate || '',
+          items: [],
+          inSum: 0,
+          outSum: 0,
+          closingSum: 0,
+          lastClosing: r.runningBalance ?? 0
+        };
+      }
+      currentGroup.items.push(r);
+      currentGroup.inSum += r.inQty || 0;
+      currentGroup.outSum += r.outQty || 0;
+      currentGroup.closingSum += r.remainingQty || 0;
+      currentGroup.lastClosing = r.runningBalance ?? 0;
+    });
+    flushGroup();
+    return groups;
+  };
+
+  const paginateGroups = (groups, maxRowsPerPage) => {
+    if (groups.length === 0) return [[]];
+    const pages = [];
+    let currentPage = [];
+    groups.forEach((groupRows) => {
+      if (currentPage.length > 0 && currentPage.length + groupRows.length > maxRowsPerPage) {
+        pages.push(currentPage);
+        currentPage = [];
+      }
+      if (groupRows.length <= maxRowsPerPage) {
+        currentPage.push(...groupRows);
+      } else {
+        for (let i = 0; i < groupRows.length; i += maxRowsPerPage) {
+          const slice = groupRows.slice(i, i + maxRowsPerPage);
+          if (currentPage.length > 0) {
+            pages.push(currentPage);
+            currentPage = [];
+          }
+          currentPage.push(...slice);
+        }
+      }
+    });
+    if (currentPage.length > 0) pages.push(currentPage);
+    return pages;
+  };
+
+  const groupedMovementPdfGroups = useMemo(
+    () => buildGroupedPdfGroups(filteredRows, { mode: 'detailed' }),
+    [filteredRows]
+  );
+
+  const groupedClosingDetailPdfGroups = useMemo(
+    () => buildGroupedPdfGroups(detailedClosingRows, { mode: 'closingDetail' }),
+    [detailedClosingRows]
+  );
+
   const pdfPages = useMemo(() => {
-    const sourceRows =
-      viewMode === 'closing'
-        ? closingSummaryRows
-        : viewMode === 'closingDetail'
-          ? detailedClosingRows
-          : filteredRows;
-    if (sourceRows.length === 0) return [[]];
-    const chunks = [];
-    for (let i = 0; i < sourceRows.length; i += LEDGER_ROWS_PER_PAGE) {
-      chunks.push(sourceRows.slice(i, i + LEDGER_ROWS_PER_PAGE));
+    if (viewMode === 'closing') {
+      if (closingSummaryRows.length === 0) return [[]];
+      const chunks = [];
+      for (let i = 0; i < closingSummaryRows.length; i += LEDGER_ROWS_PER_PAGE) {
+        chunks.push(closingSummaryRows.slice(i, i + LEDGER_ROWS_PER_PAGE));
+      }
+      return chunks;
     }
-    return chunks;
-  }, [viewMode, closingSummaryRows, detailedClosingRows, filteredRows]);
+    const groups = viewMode === 'closingDetail' ? groupedClosingDetailPdfGroups : groupedMovementPdfGroups;
+    return paginateGroups(groups, 28);
+  }, [viewMode, closingSummaryRows, groupedClosingDetailPdfGroups, groupedMovementPdfGroups]);
 
   const handleDownloadPdf = async () => {
     const element = pdfSheetRef.current;
@@ -727,7 +823,29 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                   {pagedActiveRows.map((b) => (
                     <tr key={b.id}>
                       <td className="indate-cell">{b.txDate}</td>
-                      <td><strong>{b.grnNo || '—'}</strong></td>
+                      <td>
+                        {onEditRow && b.sourceRecord ? (
+                          <button
+                            type="button"
+                            onClick={() => onEditRow(b)}
+                            title="Click to edit record"
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              padding: 0,
+                              font: 'inherit',
+                              fontWeight: '700',
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              textAlign: 'left'
+                            }}
+                          >
+                            {b.grnNo || '—'}
+                          </button>
+                        ) : (
+                          <strong>{b.grnNo || '—'}</strong>
+                        )}
+                      </td>
                       <td><strong>{b.product}</strong></td>
                       <td>
                         <div>{b.brand || '—'}</div>
@@ -754,7 +872,24 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
               {pagedActiveRows.map((b) => (
                 <div key={b.id} className="mobile-stock-card" style={{ padding: '10px 12px' }}>
                   <div className="mobile-card-header" style={{ marginBottom: '4px' }}>
-                    <span className="mobile-grn">{b.grnNo || '—'}</span>
+                    {onEditRow && b.sourceRecord ? (
+                      <button
+                        type="button"
+                        className="mobile-grn"
+                        onClick={() => onEditRow(b)}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          color: 'inherit',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        {b.grnNo || '—'}
+                      </button>
+                    ) : (
+                      <span className="mobile-grn">{b.grnNo || '—'}</span>
+                    )}
                     <span className="mobile-date">{b.txDate}</span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -859,7 +994,27 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                         </span>
                       </td>
                       <td>
-                        <div style={{ fontWeight: '700' }}>{r.grnNo || r.voucherNo || '—'}</div>
+                        {onEditRow && r.sourceRecord ? (
+                          <button
+                            type="button"
+                            onClick={() => onEditRow(r)}
+                            title="Click to edit record"
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              padding: 0,
+                              font: 'inherit',
+                              fontWeight: '700',
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              textAlign: 'left'
+                            }}
+                          >
+                            {r.grnNo || r.voucherNo || '—'}
+                          </button>
+                        ) : (
+                          <div style={{ fontWeight: '700' }}>{r.grnNo || r.voucherNo || '—'}</div>
+                        )}
                         {r.grnNo && r.voucherNo && <div className="grn-sub">{r.voucherNo}</div>}
                       </td>
                       <td>{r.party || '—'}</td>
@@ -892,7 +1047,24 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                 <div key={r.id} className="mobile-stock-card" style={{ padding: '10px 12px' }}>
                   <div className="mobile-card-header" style={{ marginBottom: '6px' }}>
                     <div>
-                      <span className="mobile-grn">{r.grnNo || r.voucherNo || '—'}</span>
+                      {onEditRow && r.sourceRecord ? (
+                        <button
+                          type="button"
+                          className="mobile-grn"
+                          onClick={() => onEditRow(r)}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            padding: 0,
+                            color: 'inherit',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {r.grnNo || r.voucherNo || '—'}
+                        </button>
+                      ) : (
+                        <span className="mobile-grn">{r.grnNo || r.voucherNo || '—'}</span>
+                      )}
                       <span className="mobile-date" style={{ marginLeft: '8px' }}>{r.txDate}</span>
                     </div>
                     <span
@@ -995,15 +1167,14 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                     {/* Title Bar */}
                     <div
                       style={{
-                        background: '#CBD5E1',
+                        background: '#C9CDD3',
                         textAlign: 'center',
                         fontWeight: '800',
-                        fontSize: '0.86rem',
-                        letterSpacing: '0.6px',
-                        padding: '4px 0',
-                        borderTop: '1px solid #475569',
-                        borderBottom: '1px solid #475569',
+                        fontSize: '0.82rem',
+                        letterSpacing: '0.4px',
+                        padding: '3.5px 8px',
                         marginTop: '4px',
+                        marginBottom: '5px',
                         color: '#000000'
                       }}
                     >
@@ -1020,21 +1191,20 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        padding: '6px 4px',
+                        padding: '2px 4px 5px',
                         fontSize: '0.73rem',
-                        fontWeight: '700',
-                        borderBottom: '1.5px solid #000000',
+                        fontWeight: '800',
                         gap: '12px'
                       }}
                     >
                       <div>
-                        Party : <span style={{ marginLeft: '6px', fontWeight: '800' }}>{partyDisplay}</span>
+                        Party : &nbsp;&nbsp; {partyDisplay}
                         {productFilter !== 'ALL' && (
                           <span style={{ marginLeft: '12px', fontWeight: '700' }}>• Product : {productFilter}</span>
                         )}
                       </div>
                       <div>
-                        Period : <span style={{ marginLeft: '6px', fontWeight: '800' }}>{periodLabel}</span>
+                        Period : &nbsp; {periodLabel}
                       </div>
                     </div>
 
@@ -1042,32 +1212,73 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                     {viewMode === 'closingDetail' ? (
                       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.67rem', color: '#000000' }}>
                         <thead>
-                          <tr style={{ borderBottom: '1.5px solid #000000' }}>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>GRN Date</th>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>GRN No.</th>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>ProductName</th>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>Brand</th>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>LotNo</th>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>UOM</th>
-                            <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>SubUom</th>
-                            <th style={{ textAlign: 'right', padding: '5px 4px', fontWeight: '800' }}>ClosingQty</th>
+                          <tr style={{ borderTop: '1.5px solid #000000', borderBottom: '1.5px solid #000000', background: '#FFFFFF' }}>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>ProductName</th>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>Brand</th>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>Variety</th>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>LotNo</th>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>RateType</th>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>UOM</th>
+                            <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>SubUom</th>
+                            <th style={{ textAlign: 'right', padding: '4px', fontWeight: '800' }}>ClosingQty</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {pageRows.map((b) => (
-                            <tr key={b.id} style={{ borderBottom: '1px dotted #94A3B8' }}>
-                              <td style={{ padding: '4px', whiteSpace: 'nowrap' }}>{b.txDate}</td>
-                              <td style={{ padding: '4px', whiteSpace: 'nowrap' }}>{b.grnNo || '—'}</td>
-                              <td style={{ padding: '4px', fontWeight: '700' }}>{b.product}</td>
-                              <td style={{ padding: '4px' }}>{b.brand || '—'}</td>
-                              <td style={{ padding: '4px' }}>{b.lotNo || '—'}</td>
-                              <td style={{ padding: '4px' }}>{b.unit}</td>
-                              <td style={{ padding: '4px' }}>{b.subUom || '—'}</td>
-                              <td style={{ padding: '4px', textAlign: 'right', fontWeight: '800', fontVariantNumeric: 'tabular-nums' }}>
-                                {b.remainingQty.toLocaleString('en-IN')}
-                              </td>
-                            </tr>
-                          ))}
+                          {pageRows.map((row, rIdx) => {
+                            if (row.type === 'groupHeader') {
+                              return (
+                                <tr key={`${row.id}-${rIdx}`} style={{ background: '#E2E4E8' }}>
+                                  <td
+                                    colSpan={6}
+                                    style={{ padding: '3.5px 4px', fontWeight: '800', fontSize: '0.68rem' }}
+                                  >
+                                    {row.docNo}
+                                  </td>
+                                  <td
+                                    colSpan={2}
+                                    style={{ padding: '3.5px 4px', fontWeight: '800', fontSize: '0.68rem', textAlign: 'right' }}
+                                  >
+                                    {row.txDate}
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            if (row.type === 'subtotal') {
+                              return (
+                                <tr key={`${row.id}-${rIdx}`}>
+                                  <td
+                                    colSpan={8}
+                                    style={{
+                                      padding: '3.5px 4px',
+                                      textAlign: 'right',
+                                      fontWeight: '800',
+                                      borderTop: '1px solid #000000',
+                                      borderBottom: '1.5px solid #000000',
+                                      fontVariantNumeric: 'tabular-nums'
+                                    }}
+                                  >
+                                    {row.closing.toLocaleString('en-IN')}
+                                  </td>
+                                </tr>
+                              );
+                            }
+
+                            return (
+                              <tr key={row.id} style={{ borderBottom: '1px dotted #94A3B8' }}>
+                                <td style={{ padding: '3.5px 4px' }}>{row.product}</td>
+                                <td style={{ padding: '3.5px 4px' }}>{row.brand || '—'}</td>
+                                <td style={{ padding: '3.5px 4px' }}>{row.variety || '—'}</td>
+                                <td style={{ padding: '3.5px 4px' }}>{row.lotNo || '—'}</td>
+                                <td style={{ padding: '3.5px 4px' }}>{row.rateType || '—'}</td>
+                                <td style={{ padding: '3.5px 4px' }}>{row.unit}</td>
+                                <td style={{ padding: '3.5px 4px' }}>{row.subUom || '—'}</td>
+                                <td style={{ padding: '3.5px 4px', textAlign: 'right', fontWeight: '700', fontVariantNumeric: 'tabular-nums' }}>
+                                  {row.remainingQty.toLocaleString('en-IN')}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                         {isLastPage && (
                           <tfoot>
@@ -1133,40 +1344,110 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                     ) : (
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.67rem', color: '#000000' }}>
                       <thead>
-                        <tr style={{ borderBottom: '1.5px solid #000000' }}>
-                          <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>Date</th>
-                          <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>Type</th>
-                          <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>GRN / DC No.</th>
-                          <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>Product</th>
-                          <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>Brand / Lot</th>
-                          <th style={{ textAlign: 'left', padding: '5px 4px', fontWeight: '800' }}>SubUOM</th>
-                          <th style={{ textAlign: 'right', padding: '5px 4px', fontWeight: '800' }}>In Qty</th>
-                          <th style={{ textAlign: 'right', padding: '5px 4px', fontWeight: '800' }}>Out Qty</th>
-                          <th style={{ textAlign: 'right', padding: '5px 4px', fontWeight: '800' }}>Closing</th>
+                        <tr style={{ borderTop: '1.5px solid #000000', borderBottom: '1.5px solid #000000', background: '#FFFFFF' }}>
+                          <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>ProductName</th>
+                          <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>Brand</th>
+                          <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>Variety</th>
+                          <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>LotNo</th>
+                          <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>UOM</th>
+                          <th style={{ textAlign: 'left', padding: '4px', fontWeight: '800' }}>SubUom</th>
+                          <th style={{ textAlign: 'right', padding: '4px', fontWeight: '800' }}>InQty</th>
+                          <th style={{ textAlign: 'right', padding: '4px', fontWeight: '800' }}>OutQty</th>
+                          <th style={{ textAlign: 'right', padding: '4px', fontWeight: '800' }}>Closing</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {pageRows.map((r) => (
-                          <tr key={r.id} style={{ borderBottom: '1px dotted #94A3B8' }}>
-                            <td style={{ padding: '4px', whiteSpace: 'nowrap' }}>{r.txDate}</td>
-                            <td style={{ padding: '4px', fontWeight: '700', whiteSpace: 'nowrap' }}>{r.movement}</td>
-                            <td style={{ padding: '4px' }}>{r.grnNo || r.voucherNo || '—'}</td>
-                            <td style={{ padding: '4px', fontWeight: '700' }}>{r.product}</td>
-                            <td style={{ padding: '4px' }}>
-                              {[r.brand, r.lotNo].filter(Boolean).join(' • ') || '—'}
-                            </td>
-                            <td style={{ padding: '4px' }}>{r.subUom || r.unit}</td>
-                            <td style={{ padding: '4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                              {r.inQty ? r.inQty.toLocaleString('en-IN') : ''}
-                            </td>
-                            <td style={{ padding: '4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                              {r.outQty ? r.outQty.toLocaleString('en-IN') : ''}
-                            </td>
-                            <td style={{ padding: '4px', textAlign: 'right', fontWeight: '700', fontVariantNumeric: 'tabular-nums' }}>
-                              {r.runningBalance.toLocaleString('en-IN')}
-                            </td>
-                          </tr>
-                        ))}
+                        {pageRows.map((row, rIdx) => {
+                          if (row.type === 'groupHeader') {
+                            return (
+                              <tr key={`${row.id}-${rIdx}`} style={{ background: '#E2E4E8' }}>
+                                <td
+                                  colSpan={6}
+                                  style={{ padding: '3.5px 4px', fontWeight: '800', fontSize: '0.68rem' }}
+                                >
+                                  {row.docNo}
+                                </td>
+                                <td
+                                  colSpan={3}
+                                  style={{ padding: '3.5px 4px', fontWeight: '800', fontSize: '0.68rem', textAlign: 'right' }}
+                                >
+                                  {row.txDate}
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          if (row.type === 'subtotal') {
+                            return (
+                              <tr key={`${row.id}-${rIdx}`}>
+                                <td
+                                  colSpan={6}
+                                  style={{
+                                    padding: '3.5px 4px',
+                                    borderTop: '1px solid #000000',
+                                    borderBottom: '1.5px solid #000000'
+                                  }}
+                                ></td>
+                                <td
+                                  style={{
+                                    padding: '3.5px 4px',
+                                    textAlign: 'right',
+                                    fontWeight: '800',
+                                    borderTop: '1px solid #000000',
+                                    borderBottom: '1.5px solid #000000',
+                                    fontVariantNumeric: 'tabular-nums'
+                                  }}
+                                >
+                                  {row.inSum ? row.inSum.toLocaleString('en-IN') : ''}
+                                </td>
+                                <td
+                                  style={{
+                                    padding: '3.5px 4px',
+                                    textAlign: 'right',
+                                    fontWeight: '800',
+                                    borderTop: '1px solid #000000',
+                                    borderBottom: '1.5px solid #000000',
+                                    fontVariantNumeric: 'tabular-nums'
+                                  }}
+                                >
+                                  {row.outSum ? row.outSum.toLocaleString('en-IN') : ''}
+                                </td>
+                                <td
+                                  style={{
+                                    padding: '3.5px 4px',
+                                    textAlign: 'right',
+                                    fontWeight: '800',
+                                    borderTop: '1px solid #000000',
+                                    borderBottom: '1.5px solid #000000',
+                                    fontVariantNumeric: 'tabular-nums'
+                                  }}
+                                >
+                                  {row.closing.toLocaleString('en-IN')}
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return (
+                            <tr key={row.id} style={{ borderBottom: '1px dotted #94A3B8' }}>
+                              <td style={{ padding: '3.5px 4px' }}>{row.product}</td>
+                              <td style={{ padding: '3.5px 4px' }}>{row.brand || '—'}</td>
+                              <td style={{ padding: '3.5px 4px' }}>{row.variety || '—'}</td>
+                              <td style={{ padding: '3.5px 4px' }}>{row.lotNo || '—'}</td>
+                              <td style={{ padding: '3.5px 4px' }}>{row.unit}</td>
+                              <td style={{ padding: '3.5px 4px' }}>{row.subUom || '—'}</td>
+                              <td style={{ padding: '3.5px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                {row.inQty ? row.inQty.toLocaleString('en-IN') : ''}
+                              </td>
+                              <td style={{ padding: '3.5px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                {row.outQty ? row.outQty.toLocaleString('en-IN') : ''}
+                              </td>
+                              <td style={{ padding: '3.5px 4px', textAlign: 'right', fontWeight: '700', fontVariantNumeric: 'tabular-nums' }}>
+                                {row.runningBalance.toLocaleString('en-IN')}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                       {isLastPage && (
                         <tfoot>

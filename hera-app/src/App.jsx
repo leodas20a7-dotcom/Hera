@@ -354,13 +354,16 @@ function App() {
     grnNo: '',
     inwardNo: '',
     expectedDate: '',
+    status: 'ACCEPTED',
     product: '',
+    category: '',
     brand: '',
     variety: '',
     clientName: '',
     remarks: '',
     qty: '',
     unit: 'BOX',
+    subUom: '',
     weightKg: '',
     vehicleNo: '',
     driverPhone: '',
@@ -1785,18 +1788,22 @@ function App() {
 
   // Admin Edit Inward History Handlers
   const handleOpenEditInwardRecord = (req) => {
+    const { subUom: parsedSubUom } = parseArrivalRemarks(req.remarks);
     setEditingInwardRecord(req);
     setEditInwardForm({
       grnNo: req.grnNo || '',
       inwardNo: req.inwardNo || '',
       expectedDate: req.expectedDate || req.createdAt || '',
+      status: req.status || 'ACCEPTED',
       product: req.product || '',
+      category: req.category || '',
       brand: req.brand || '',
       variety: req.variety || '',
       clientName: req.clientName || '',
       remarks: req.remarks || '',
       qty: String(req.qty ?? ''),
       unit: req.unit || 'BOX',
+      subUom: req.subUom || parsedSubUom || '',
       weightKg: String(req.weightKg ?? ''),
       vehicleNo: req.vehicleNo || '',
       driverPhone: req.driverPhone || '',
@@ -1812,19 +1819,31 @@ function App() {
 
     const parsedQty = parseFloat(editInwardForm.qty);
     const parsedWeight = parseFloat(editInwardForm.weightKg);
+    const trimmedSubUom = editInwardForm.subUom.trim();
+    let syncedRemarks = editInwardForm.remarks.trim();
+    if (/SubUOM:\s*[^|]*/i.test(syncedRemarks)) {
+      syncedRemarks = trimmedSubUom
+        ? syncedRemarks.replace(/SubUOM:\s*[^|]*/i, `SubUOM: ${trimmedSubUom}`)
+        : syncedRemarks.replace(/\s*\|\s*SubUOM:\s*[^|]*/i, '').replace(/SubUOM:\s*[^|]*\s*\|\s*/i, '').replace(/SubUOM:\s*[^|]*/i, '').trim();
+    } else if (trimmedSubUom) {
+      syncedRemarks = syncedRemarks ? `${syncedRemarks} | SubUOM: ${trimmedSubUom}` : `SubUOM: ${trimmedSubUom}`;
+    }
 
     const updatedReq = {
       ...editingInwardRecord,
       grnNo: editInwardForm.grnNo.trim(),
       inwardNo: editInwardForm.inwardNo.trim(),
       expectedDate: editInwardForm.expectedDate.trim(),
+      status: editInwardForm.status.trim() || editingInwardRecord.status || 'ACCEPTED',
       product: editInwardForm.product.trim(),
+      category: editInwardForm.category.trim(),
       brand: editInwardForm.brand.trim(),
       variety: editInwardForm.variety.trim(),
       clientName: editInwardForm.clientName.trim(),
-      remarks: editInwardForm.remarks.trim(),
+      remarks: syncedRemarks,
       qty: Number.isNaN(parsedQty) ? editingInwardRecord.qty : parsedQty,
       unit: editInwardForm.unit.trim() || editingInwardRecord.unit || 'BOX',
+      subUom: trimmedSubUom,
       weightKg: Number.isNaN(parsedWeight) ? 0 : parsedWeight,
       vehicleNo: editInwardForm.vehicleNo.trim().toUpperCase(),
       driverPhone: editInwardForm.driverPhone.trim(),
@@ -1845,7 +1864,9 @@ function App() {
             grn_no: updatedReq.grnNo,
             inward_no: updatedReq.inwardNo,
             expected_date: updatedReq.expectedDate,
+            status: updatedReq.status,
             product: updatedReq.product,
+            category: updatedReq.category,
             brand: updatedReq.brand,
             variety: updatedReq.variety,
             client_name: updatedReq.clientName,
@@ -2713,6 +2734,12 @@ function App() {
                   inwardRequests={inwardRequests}
                   challanHistory={challanHistory}
                   logistics={activeLogistics}
+                  onEditRow={(row) => {
+                    if (!row?.sourceRecord) return;
+                    if (row.sourceType === 'inward') handleOpenEditInwardRecord(row.sourceRecord);
+                    else if (row.sourceType === 'stock') handleOpenEditInward(row.sourceRecord);
+                    else if (row.sourceType === 'delivery') handleOpenEditDeliveryNote(row.sourceRecord);
+                  }}
                 />
               ) : reportSubTab === 'stockReport' ? (
                 activeLogistics.id === 'kern' ? (
@@ -5267,152 +5294,153 @@ function App() {
 
   function renderEditInwardModal() {
     if (!editingInwardRecord) return null;
+
+    const sections = [
+      {
+        id: 'receipt',
+        title: 'Receipt & Entry',
+        icon: '🧾',
+        fields: [
+          { key: 'grnNo', label: 'GRN Number' },
+          { key: 'inwardNo', label: 'Inward Ref No' },
+          { key: 'expectedDate', label: 'Inward Date', required: true },
+          { key: 'status', label: 'Status', type: 'select', options: ['ACCEPTED', 'PENDING', 'REJECTED'] }
+        ]
+      },
+      {
+        id: 'product',
+        title: 'Product Information',
+        icon: '📦',
+        fields: [
+          { key: 'product', label: 'Product Name', required: true },
+          { key: 'category', label: 'Category' },
+          { key: 'brand', label: 'Brand' },
+          { key: 'variety', label: 'Variety' }
+        ]
+      },
+      {
+        id: 'quantity',
+        title: 'Quantity & Packaging',
+        icon: '⚖️',
+        fields: [
+          { key: 'qty', label: 'Quantity', type: 'number', required: true },
+          { key: 'unit', label: 'Unit' },
+          { key: 'subUom', label: 'Size / Grade (Sub-UOM)' },
+          { key: 'weightKg', label: 'Total Weight (kg)', type: 'number' }
+        ]
+      },
+      {
+        id: 'party',
+        title: 'Supplier & Customer',
+        icon: '🤝',
+        fields: [
+          { key: 'clientName', label: 'Customer / Party Name' },
+          { key: 'docNo', label: 'Lot / Invoice No' },
+          { key: 'remarks', label: 'Supplier & Notes', span2: true }
+        ]
+      },
+      {
+        id: 'transport',
+        title: 'Transportation & Storage',
+        icon: '🚚',
+        fields: [
+          { key: 'vehicleNo', label: 'Vehicle No' },
+          { key: 'driverPhone', label: 'Driver Phone' },
+          { key: 'whLocation', label: 'Storage Bay', span2: true }
+        ]
+      }
+    ];
+
     return (
       <div className="modal-backdrop" onClick={() => setEditingInwardRecord(null)}>
-        <div className="modal-card wide-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px' }}>
-          <div className="dispatch-modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+        <div className="modal-card wide-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '720px' }}>
+          <div className="dispatch-modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
             <div>
-              <h2 className="modal-title" style={{ margin: 0, fontSize: '1.2rem', textAlign: 'left' }}>
-                ✏️ Edit Inward Record (Admin)
+              <h2 className="modal-title" style={{ margin: 0, fontSize: '1.22rem', textAlign: 'left' }}>
+                ✏️ Edit Inward Record
               </h2>
-              <p className="modal-sub-clean" style={{ margin: '3px 0 0', fontSize: '0.78rem', color: '#64748B', textAlign: 'left' }}>
-                Update GRN, date, product, supplier/notes, and inward quantity fields
+              <p className="modal-sub-clean" style={{ margin: '4px 0 0', fontSize: '0.8rem', color: '#64748B', textAlign: 'left' }}>
+                Update inward receipt, product, quantity, and transport details
               </p>
             </div>
             <button className="modal-close-icon" onClick={() => setEditingInwardRecord(null)}>✕</button>
           </div>
 
           <form onSubmit={handleSaveEditInwardRecord} className="inward-entry-form">
-            <div className="form-grid-two">
-              <div className="form-group">
-                <label>GRN No</label>
-                <input
-                  type="text"
-                  value={editInwardForm.grnNo}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, grnNo: e.target.value })}
-                />
-              </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              {sections.map((section) => (
+                <div
+                  key={section.id}
+                  style={{
+                    background: '#F8FAFC',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '12px',
+                    padding: '14px 16px'
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '0.8rem',
+                      fontWeight: '800',
+                      color: '#0F172A',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.4px',
+                      marginBottom: '12px',
+                      paddingBottom: '8px',
+                      borderBottom: '1px solid #E2E8F0'
+                    }}
+                  >
+                    <span>{section.icon}</span>
+                    <span>{section.title}</span>
+                  </div>
 
-              <div className="form-group">
-                <label>Inward Date <span className="req">*</span></label>
-                <input
-                  type="text"
-                  required
-                  value={editInwardForm.expectedDate}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, expectedDate: e.target.value })}
-                />
-              </div>
+                  <div className="form-grid-two" style={{ gap: '12px 16px' }}>
+                    {section.fields.map((field) => (
+                      <div
+                        key={field.key}
+                        className="form-group"
+                        style={field.span2 ? { gridColumn: '1 / -1' } : undefined}
+                      >
+                        <label>
+                          {field.label} {field.required && <span className="req">*</span>}
+                        </label>
 
-              <div className="form-group">
-                <label>Product Name <span className="req">*</span></label>
-                <input
-                  type="text"
-                  required
-                  value={editInwardForm.product}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, product: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Brand</label>
-                <input
-                  type="text"
-                  value={editInwardForm.brand}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, brand: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Variety</label>
-                <input
-                  type="text"
-                  value={editInwardForm.variety}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, variety: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Client / Party Name</label>
-                <input
-                  type="text"
-                  value={editInwardForm.clientName}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, clientName: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group" style={{ gridColumn: 'span 2' }}>
-                <label>Supplier / Notes (Remarks)</label>
-                <input
-                  type="text"
-                  value={editInwardForm.remarks}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, remarks: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Inward Qty <span className="req">*</span></label>
-                <input
-                  type="number"
-                  step="any"
-                  required
-                  value={editInwardForm.qty}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, qty: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Unit</label>
-                <input
-                  type="text"
-                  value={editInwardForm.unit}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, unit: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Weight (kg)</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={editInwardForm.weightKg}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, weightKg: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Lorry / Vehicle Number</label>
-                <input
-                  type="text"
-                  value={editInwardForm.vehicleNo}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, vehicleNo: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Invoice / Doc Ref</label>
-                <input
-                  type="text"
-                  value={editInwardForm.docNo}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, docNo: e.target.value })}
-                />
-              </div>
-
-              <div className="form-group">
-                <label>Warehouse Bay / Location</label>
-                <input
-                  type="text"
-                  value={editInwardForm.whLocation}
-                  onChange={(e) => setEditInwardForm({ ...editInwardForm, whLocation: e.target.value })}
-                />
-              </div>
+                        {field.type === 'select' ? (
+                          <select
+                            value={editInwardForm[field.key]}
+                            style={{ background: '#FFFFFF' }}
+                            onChange={(e) => setEditInwardForm({ ...editInwardForm, [field.key]: e.target.value })}
+                          >
+                            {field.options.map((opt) => (
+                              <option key={opt} value={opt}>{opt}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            type={field.type || 'text'}
+                            step={field.type === 'number' ? 'any' : undefined}
+                            required={field.required}
+                            style={{ background: '#FFFFFF' }}
+                            value={editInwardForm[field.key]}
+                            onChange={(e) => setEditInwardForm({ ...editInwardForm, [field.key]: e.target.value })}
+                          />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
 
-            <div className="modal-actions" style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+            <div className="modal-actions" style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
               <button type="button" className="btn-hero-secondary" onClick={() => setEditingInwardRecord(null)}>
                 Cancel
               </button>
               <button type="submit" className="btn-hero-primary" style={{ background: '#1E40AF', borderColor: '#1E40AF' }} disabled={isSavingInward}>
-                {isSavingInward ? 'Saving...' : '💾 Save Inward Changes'}
+                {isSavingInward ? 'Saving...' : '💾 Save Changes'}
               </button>
             </div>
           </form>
