@@ -349,6 +349,25 @@ function App() {
     totalQty: ''
   });
   const [isSavingDc, setIsSavingDc] = useState(false);
+  const [editingInwardRecord, setEditingInwardRecord] = useState(null);
+  const [editInwardForm, setEditInwardForm] = useState({
+    grnNo: '',
+    inwardNo: '',
+    expectedDate: '',
+    product: '',
+    brand: '',
+    variety: '',
+    clientName: '',
+    remarks: '',
+    qty: '',
+    unit: 'BOX',
+    weightKg: '',
+    vehicleNo: '',
+    driverPhone: '',
+    docNo: '',
+    whLocation: ''
+  });
+  const [isSavingInward, setIsSavingInward] = useState(false);
 
   const triggerCartBump = () => {
     setCartBadgeBump(true);
@@ -1764,6 +1783,94 @@ function App() {
     }
   };
 
+  // Admin Edit Inward History Handlers
+  const handleOpenEditInwardRecord = (req) => {
+    setEditingInwardRecord(req);
+    setEditInwardForm({
+      grnNo: req.grnNo || '',
+      inwardNo: req.inwardNo || '',
+      expectedDate: req.expectedDate || req.createdAt || '',
+      product: req.product || '',
+      brand: req.brand || '',
+      variety: req.variety || '',
+      clientName: req.clientName || '',
+      remarks: req.remarks || '',
+      qty: String(req.qty ?? ''),
+      unit: req.unit || 'BOX',
+      weightKg: String(req.weightKg ?? ''),
+      vehicleNo: req.vehicleNo || '',
+      driverPhone: req.driverPhone || '',
+      docNo: req.docNo || '',
+      whLocation: req.whLocation || ''
+    });
+  };
+
+  const handleSaveEditInwardRecord = async (e) => {
+    e.preventDefault();
+    if (!editingInwardRecord) return;
+    setIsSavingInward(true);
+
+    const parsedQty = parseFloat(editInwardForm.qty);
+    const parsedWeight = parseFloat(editInwardForm.weightKg);
+
+    const updatedReq = {
+      ...editingInwardRecord,
+      grnNo: editInwardForm.grnNo.trim(),
+      inwardNo: editInwardForm.inwardNo.trim(),
+      expectedDate: editInwardForm.expectedDate.trim(),
+      product: editInwardForm.product.trim(),
+      brand: editInwardForm.brand.trim(),
+      variety: editInwardForm.variety.trim(),
+      clientName: editInwardForm.clientName.trim(),
+      remarks: editInwardForm.remarks.trim(),
+      qty: Number.isNaN(parsedQty) ? editingInwardRecord.qty : parsedQty,
+      unit: editInwardForm.unit.trim() || editingInwardRecord.unit || 'BOX',
+      weightKg: Number.isNaN(parsedWeight) ? 0 : parsedWeight,
+      vehicleNo: editInwardForm.vehicleNo.trim().toUpperCase(),
+      driverPhone: editInwardForm.driverPhone.trim(),
+      docNo: editInwardForm.docNo.trim(),
+      whLocation: editInwardForm.whLocation.trim()
+    };
+
+    setInwardRequests(prev => prev.map(r => r.id === editingInwardRecord.id ? updatedReq : r));
+    if (issuedInwardReceipt && issuedInwardReceipt.id === editingInwardRecord.id) {
+      setIssuedInwardReceipt(updatedReq);
+    }
+
+    try {
+      if (typeof editingInwardRecord.id === 'string' && editingInwardRecord.id.length > 10) {
+        const { error } = await supabase
+          .from('inward_requests')
+          .update({
+            grn_no: updatedReq.grnNo,
+            inward_no: updatedReq.inwardNo,
+            expected_date: updatedReq.expectedDate,
+            product: updatedReq.product,
+            brand: updatedReq.brand,
+            variety: updatedReq.variety,
+            client_name: updatedReq.clientName,
+            remarks: updatedReq.remarks,
+            qty: updatedReq.qty,
+            unit: updatedReq.unit,
+            weight_kg: updatedReq.weightKg,
+            vehicle_no: updatedReq.vehicleNo,
+            driver_phone: updatedReq.driverPhone,
+            doc_no: updatedReq.docNo,
+            wh_location: updatedReq.whLocation
+          })
+          .eq('id', editingInwardRecord.id);
+        if (error) throw error;
+      }
+      showToast('Inward record updated successfully!', 'success');
+    } catch (err) {
+      console.warn('Supabase inward update notice:', err);
+      showToast('Updated locally, but failed to sync to database.', 'warning');
+    } finally {
+      setIsSavingInward(false);
+      setEditingInwardRecord(null);
+    }
+  };
+
   const handleDownloadPdf = () => {
     const element = document.getElementById('challan-doc-sheet');
     if (!element) return;
@@ -2922,6 +3029,7 @@ function App() {
         {showLearnMoreModal && renderLearnMoreModal()}
         {showPinModal && renderPinManagementModal()}
         {editingDeliveryNote && renderEditDeliveryNoteModal()}
+        {editingInwardRecord && renderEditInwardModal()}
         {showReportDownloadConfirm && renderReportDownloadConfirmModal()}
 
         {/* Global Toast Notification */}
@@ -4273,6 +4381,7 @@ function App() {
   }
 
   function renderInwardHistoryCard() {
+    const isAdmin = currentUser?.role === 'admin';
     const { pagedItems: pagedInwardHist, safePage: safeInwardHistPage } = paginateList(inwardRequests, inwardHistoryPage, pageSize);
     return (
       <div className="table-card dashboard-table-card" style={{ marginTop: '8px', padding: '16px 20px' }}>
@@ -4306,7 +4415,7 @@ function App() {
                     <th>Product &amp; Brand</th>
                     <th>Supplier / Notes</th>
                     <th style={{ textAlign: 'right' }}>Inward Qty</th>
-                    <th style={{ textAlign: 'center', width: '64px' }}></th>
+                    <th style={{ textAlign: 'center', width: isAdmin ? '148px' : '64px' }}></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -4323,19 +4432,31 @@ function App() {
                         {Number(req.qty || 0).toLocaleString()} {req.unit || 'BOX'}
                       </td>
                       <td style={{ textAlign: 'center' }}>
-                        <button
-                          type="button"
-                          className="row-dispatch-btn"
-                          aria-label="Download"
-                          style={{ padding: '6px 10px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-                          onClick={() => setIssuedInwardReceipt(req)}
-                        >
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                            <polyline points="7 10 12 15 17 10" />
-                            <line x1="12" y1="15" x2="12" y2="3" />
-                          </svg>
-                        </button>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              className="row-dispatch-btn"
+                              style={{ background: '#1E40AF', color: '#ffffff', border: 'none', padding: '6px 12px', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                              onClick={() => handleOpenEditInwardRecord(req)}
+                            >
+                              ✏️ Edit
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="row-dispatch-btn"
+                            aria-label="Download"
+                            style={{ padding: '6px 10px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                            onClick={() => setIssuedInwardReceipt(req)}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                              <polyline points="7 10 12 15 17 10" />
+                              <line x1="12" y1="15" x2="12" y2="3" />
+                            </svg>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -4355,8 +4476,18 @@ function App() {
                   </div>
                   <div className="mobile-card-footer">
                     <span className="mobile-more-info">{req.grnNo || req.inwardNo}</span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                       <strong style={{ color: '#0F766E' }}>{Number(req.qty || 0).toLocaleString()} {req.unit || 'BOX'}</strong>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          className="mobile-card-action-btn"
+                          style={{ background: '#1E40AF', color: '#ffffff', border: 'none', padding: '6px 10px', borderRadius: '8px', fontWeight: '700', fontSize: '0.75rem', cursor: 'pointer' }}
+                          onClick={() => handleOpenEditInwardRecord(req)}
+                        >
+                          ✏️ Edit
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="mobile-card-action-btn"
@@ -5126,6 +5257,162 @@ function App() {
               </button>
               <button type="submit" className="btn-hero-primary" style={{ background: '#1E40AF', borderColor: '#1E40AF' }} disabled={isSavingDc}>
                 {isSavingDc ? 'Saving...' : '💾 Save DC Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  function renderEditInwardModal() {
+    if (!editingInwardRecord) return null;
+    return (
+      <div className="modal-backdrop" onClick={() => setEditingInwardRecord(null)}>
+        <div className="modal-card wide-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '640px' }}>
+          <div className="dispatch-modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+            <div>
+              <h2 className="modal-title" style={{ margin: 0, fontSize: '1.2rem', textAlign: 'left' }}>
+                ✏️ Edit Inward Record (Admin)
+              </h2>
+              <p className="modal-sub-clean" style={{ margin: '3px 0 0', fontSize: '0.78rem', color: '#64748B', textAlign: 'left' }}>
+                Update GRN, date, product, supplier/notes, and inward quantity fields
+              </p>
+            </div>
+            <button className="modal-close-icon" onClick={() => setEditingInwardRecord(null)}>✕</button>
+          </div>
+
+          <form onSubmit={handleSaveEditInwardRecord} className="inward-entry-form">
+            <div className="form-grid-two">
+              <div className="form-group">
+                <label>GRN No</label>
+                <input
+                  type="text"
+                  value={editInwardForm.grnNo}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, grnNo: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Inward Date <span className="req">*</span></label>
+                <input
+                  type="text"
+                  required
+                  value={editInwardForm.expectedDate}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, expectedDate: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Product Name <span className="req">*</span></label>
+                <input
+                  type="text"
+                  required
+                  value={editInwardForm.product}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, product: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Brand</label>
+                <input
+                  type="text"
+                  value={editInwardForm.brand}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, brand: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Variety</label>
+                <input
+                  type="text"
+                  value={editInwardForm.variety}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, variety: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Client / Party Name</label>
+                <input
+                  type="text"
+                  value={editInwardForm.clientName}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, clientName: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group" style={{ gridColumn: 'span 2' }}>
+                <label>Supplier / Notes (Remarks)</label>
+                <input
+                  type="text"
+                  value={editInwardForm.remarks}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, remarks: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Inward Qty <span className="req">*</span></label>
+                <input
+                  type="number"
+                  step="any"
+                  required
+                  value={editInwardForm.qty}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, qty: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Unit</label>
+                <input
+                  type="text"
+                  value={editInwardForm.unit}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, unit: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Weight (kg)</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={editInwardForm.weightKg}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, weightKg: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Lorry / Vehicle Number</label>
+                <input
+                  type="text"
+                  value={editInwardForm.vehicleNo}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, vehicleNo: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Invoice / Doc Ref</label>
+                <input
+                  type="text"
+                  value={editInwardForm.docNo}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, docNo: e.target.value })}
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Warehouse Bay / Location</label>
+                <input
+                  type="text"
+                  value={editInwardForm.whLocation}
+                  onChange={(e) => setEditInwardForm({ ...editInwardForm, whLocation: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="modal-actions" style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button type="button" className="btn-hero-secondary" onClick={() => setEditingInwardRecord(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="btn-hero-primary" style={{ background: '#1E40AF', borderColor: '#1E40AF' }} disabled={isSavingInward}>
+                {isSavingInward ? 'Saving...' : '💾 Save Inward Changes'}
               </button>
             </div>
           </form>
