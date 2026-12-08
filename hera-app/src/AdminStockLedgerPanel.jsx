@@ -517,9 +517,16 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
     }
   };
 
+  const formatDisplayDate = (isoStr) => {
+    const d = isoStr ? new Date(`${isoStr}T00:00:00`) : new Date();
+    if (Number.isNaN(d.getTime())) return isoStr || '';
+    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }).replace(/ /g, '-');
+  };
+
   const periodLabel = fromDate || toDate
     ? `${fromDate || 'Start'} to ${toDate || 'Latest'}`
     : 'All Dates';
+  const asOnDateLabel = formatDisplayDate(toDate);
   const partyDisplay = stocks?.[0]?.clientName || 'LORDS AND KINGS ENTERPRISES';
 
   return (
@@ -1181,7 +1188,7 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                       {viewMode === 'closing'
                         ? 'CLOSING STOCK SUMMARY'
                         : viewMode === 'closingDetail'
-                          ? 'STOCK SUMMARY (CLOSING STOCK DETAIL)'
+                          ? 'STOCK SUMMARY'
                           : 'STOCK MOVEMENT LEDGER'}
                     </div>
 
@@ -1204,7 +1211,11 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
                         )}
                       </div>
                       <div>
-                        Period : &nbsp; {periodLabel}
+                        {viewMode === 'closingDetail' || viewMode === 'closing' ? (
+                          <>As On Date : &nbsp; {asOnDateLabel}</>
+                        ) : (
+                          <>Period : &nbsp; {periodLabel}</>
+                        )}
                       </div>
                     </div>
 
