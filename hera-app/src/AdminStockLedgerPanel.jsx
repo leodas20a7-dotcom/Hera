@@ -39,7 +39,7 @@ const csvEscape = (val) => {
   return s;
 };
 
-export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, logistics, onEditRow }) {
+export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, logistics, onEditRow, trashCount = 0, onOpenTrash }) {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [movementFilter, setMovementFilter] = useState('ALL'); // 'ALL' | 'IN' | 'OUT'
@@ -602,6 +602,24 @@ export function AdminStockLedgerPanel({ stocks, inwardRequests, challanHistory, 
             >
               Reset
             </button>
+            {onOpenTrash && (
+              <button
+                type="button"
+                onClick={onOpenTrash}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: '9px',
+                  border: trashCount > 0 ? '1px solid #FECACA' : '1px solid #CBD5E1',
+                  background: trashCount > 0 ? '#FEF2F2' : '#FFFFFF',
+                  color: trashCount > 0 ? '#B91C1C' : '#475569',
+                  fontSize: '0.78rem',
+                  fontWeight: '700',
+                  cursor: 'pointer'
+                }}
+              >
+                🗑️ Trash ({trashCount})
+              </button>
+            )}
             <button
               type="button"
               className="doc-download-btn"

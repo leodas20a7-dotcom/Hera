@@ -220,6 +220,38 @@ function App() {
     return saved ? JSON.parse(saved) : [];
   });
 
+  const [trashRecords, setTrashRecords] = useState(() => {
+    const savedUser = JSON.parse(localStorage.getItem('hera_current_user') || 'null');
+    if (!savedUser?.logisticsId) return [];
+    const key = savedUser.logisticsId === 'kern' ? 'kern_trash_records' : 'hera_trash_records';
+    const saved = localStorage.getItem(key);
+    return saved ? JSON.parse(saved) : [];
+  });
+  const [showTrashModal, setShowTrashModal] = useState(false);
+  const [confirmDialog, setConfirmDialog] = useState(null);
+
+  const openConfirmDialog = ({
+    title = 'Confirm Action',
+    message = '',
+    icon = '⚠️',
+    confirmText = 'Confirm',
+    cancelText = 'Cancel',
+    tone = 'primary',
+    onConfirm
+  }) => {
+    setConfirmDialog({ title, message, icon, confirmText, cancelText, tone, isAlert: false, onConfirm });
+  };
+
+  const openAlertDialog = ({
+    title = 'Notice',
+    message = '',
+    icon = 'ℹ️',
+    confirmText = 'OK',
+    tone = 'primary'
+  }) => {
+    setConfirmDialog({ title, message, icon, confirmText, tone, isAlert: true });
+  };
+
   // Client Inward Consignment Advice Form
   const [clientInwardForm, setClientInwardForm] = useState({
     product: '',
@@ -421,9 +453,19 @@ function App() {
         setDeferredInstallPrompt(null);
       }
     } else if (isIosSafari) {
-      alert("To install Hera Logistics on your iPhone:\n\n1. Tap the Share button (⎋) at the bottom\n2. Scroll down and tap 'Add to Home Screen'\n3. Tap 'Add' to finish");
+      openAlertDialog({
+        title: `Install ${activeLogistics.label}`,
+        message: "1. Tap the Share button (⎋) at the bottom\n2. Scroll down and tap 'Add to Home Screen'\n3. Tap 'Add' to finish",
+        icon: '📱',
+        confirmText: 'Got it'
+      });
     } else {
-      alert("To install Hera Logistics:\n\nTap your browser menu (⋮) and choose 'Add to Home screen' or 'Install App'.");
+      openAlertDialog({
+        title: `Install ${activeLogistics.label}`,
+        message: "Tap your browser menu (⋮) and choose 'Add to Home screen' or 'Install App'.",
+        icon: '📱',
+        confirmText: 'Got it'
+      });
     }
   };
 
@@ -628,6 +670,19 @@ function App() {
   }, [inwardRequests, currentUser?.logisticsId]);
 
   useEffect(() => {
+    if (!currentUser?.logisticsId) return;
+    const key = currentUser.logisticsId === 'kern' ? 'kern_trash_records' : 'hera_trash_records';
+    const saved = localStorage.getItem(key);
+    setTrashRecords(saved ? JSON.parse(saved) : []);
+  }, [currentUser?.logisticsId]);
+
+  useEffect(() => {
+    if (!currentUser?.logisticsId) return;
+    const key = currentUser.logisticsId === 'kern' ? 'kern_trash_records' : 'hera_trash_records';
+    localStorage.setItem(key, JSON.stringify(trashRecords));
+  }, [trashRecords, currentUser?.logisticsId]);
+
+  useEffect(() => {
     if (currentUser) {
       localStorage.setItem('hera_current_user', JSON.stringify(currentUser));
     } else {
@@ -656,7 +711,7 @@ function App() {
   // Update profile 6-digit PIN in Supabase from Admin Desk
   const handleUpdateProfilePin = async (profileId, newPin) => {
     if (!newPin || newPin.length !== 6) {
-      alert('PIN must be exactly 6 numeric digits.');
+      openAlertDialog({ title: 'Invalid PIN', message: 'PIN must be exactly 6 numeric digits.', icon: '⚠️', tone: 'warning' });
       return;
     }
     try {
@@ -673,7 +728,7 @@ function App() {
       setTimeout(() => setPinUpdateStatus(''), 3500);
     } catch (err) {
       console.error('PIN update error:', err);
-      alert('Failed to update PIN: ' + err.message);
+      openAlertDialog({ title: 'PIN Update Failed', message: 'Failed to update PIN: ' + err.message, icon: '❌', tone: 'danger' });
     }
   };
 
@@ -752,6 +807,8 @@ function App() {
           setStocks([]);
           setChallanHistory([]);
           setInwardRequests([]);
+    setTrashRecords([]);
+    setShowTrashModal(false);
           showToast('Welcome to Kern Logistics!', 'success');
           setCurrentUser(kernSession);
           setActiveTab('clientInventory');
@@ -785,6 +842,8 @@ function App() {
           setStocks([]);
           setChallanHistory([]);
           setInwardRequests([]);
+    setTrashRecords([]);
+    setShowTrashModal(false);
           showToast('Login successful', 'success');
           setCurrentUser(userSession);
           setActiveTab(userSession.role === 'admin' ? 'adminInventory' : 'clientInventory');
@@ -854,6 +913,8 @@ function App() {
         setStocks([]);
         setChallanHistory([]);
         setInwardRequests([]);
+    setTrashRecords([]);
+    setShowTrashModal(false);
         showToast('Account registered successfully!', 'success');
         setCurrentUser(newSession);
         setActiveTab('clientInventory');
@@ -932,6 +993,8 @@ function App() {
     setStocks([]);
     setChallanHistory([]);
     setInwardRequests([]);
+    setTrashRecords([]);
+    setShowTrashModal(false);
     setCart([]);
     setCartStep('review');
     setReportSubTab('stockReport');
@@ -979,21 +1042,56 @@ function App() {
     setShowInwardModal(true);
   };
 
-  const handleDeleteStock = async (id) => {
-    if (window.confirm('Are you sure you want to remove this consignment record from warehouse stock?')) {
-      setStocks(stocks.filter(s => s.id !== id));
-      try {
-        await supabase.from('warehouse_stocks').delete().eq('id', id);
-        showToast('Stock record deleted.', 'success');
-      } catch (err) {
-        console.warn('Supabase delete notice:', err);
+  const moveToTrash = (sourceType, record, meta) => {
+    if (!record) return;
+    const entry = {
+      trashId: `${sourceType}-${record.id || Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      sourceType,
+      deletedAt: new Date().toISOString(),
+      label: meta?.label || 'Record',
+      subLabel: meta?.subLabel || '',
+      qty: meta?.qty ?? 0,
+      unit: meta?.unit || 'BOX',
+      record
+    };
+    setTrashRecords(prev => [entry, ...prev]);
+  };
+
+  const handleDeleteStock = (id) => {
+    const target = stocks.find(s => s.id === id);
+    if (!target) return;
+    openConfirmDialog({
+      title: 'Move to Trash?',
+      message: `Move ${target.grnNo || target.product || 'this stock record'} to Trash? You can restore it anytime from Trash.`,
+      icon: '🗑️',
+      confirmText: 'Move to Trash',
+      tone: 'danger',
+      onConfirm: async () => {
+        moveToTrash('stock', target, {
+          label: target.grnNo || target.docNo || target.product,
+          subLabel: [target.product, target.brand, target.inDate].filter(Boolean).join(' • '),
+          qty: target.qty,
+          unit: target.unit
+        });
+        setStocks(prev => prev.filter(s => s.id !== id));
+        try {
+          if (typeof id === 'string' && id.length > 10) {
+            await supabase.from('warehouse_stocks').delete().eq('id', id);
+          }
+          showToast('Moved to Trash. You can restore it anytime from Trash.', 'success');
+        } catch (err) {
+          console.warn('Supabase delete notice:', err);
+        }
       }
-    }
+    });
   };
 
   const handleSaveInwardSubmit = async (e) => {
     e.preventDefault();
-    if (!inwardForm.product || !inwardForm.qty) return alert('Please enter product name and quantity');
+    if (!inwardForm.product || !inwardForm.qty) {
+      openAlertDialog({ title: 'Missing Details', message: 'Please enter product name and quantity.', icon: '⚠️', tone: 'warning' });
+      return;
+    }
 
     const qtyNum = parseFloat(inwardForm.qty);
     const weightNum = parseFloat(inwardForm.weightKg) || (inwardForm.unit === 'BAGS' ? qtyNum * 50 : qtyNum * 20);
@@ -1146,9 +1244,18 @@ function App() {
 
   const handlePlaceOrderSubmit = async (e) => {
     e.preventDefault();
-    if (cart.length === 0) return alert('Cart is empty!');
-    if (!customerName.trim()) return alert('Please enter Customer Name.');
-    if (!transport.trim()) return alert('Please enter Vehicle/Transport number.');
+    if (cart.length === 0) {
+      openAlertDialog({ title: 'Cart Empty', message: 'Please add at least one item before dispatching.', icon: '⚠️', tone: 'warning' });
+      return;
+    }
+    if (!customerName.trim()) {
+      openAlertDialog({ title: 'Missing Customer', message: 'Please enter Customer Name.', icon: '⚠️', tone: 'warning' });
+      return;
+    }
+    if (!transport.trim()) {
+      openAlertDialog({ title: 'Missing Vehicle', message: 'Please enter Vehicle/Transport number.', icon: '⚠️', tone: 'warning' });
+      return;
+    }
 
     const updatedStocks = stocks.map(st => {
       const cartItem = cart.find(c => c.id === st.id);
@@ -1403,7 +1510,8 @@ function App() {
   const handleClientInwardSubmit = async (e) => {
     e.preventDefault();
     if (!clientInwardForm.product || !clientInwardForm.qty || !clientInwardForm.vehicleNo) {
-      return alert('Please enter Product Name, Quantity, and Vehicle Number.');
+      openAlertDialog({ title: 'Missing Details', message: 'Please enter Product Name, Quantity, and Vehicle Number.', icon: '⚠️', tone: 'warning' });
+      return;
     }
 
     const qtyNum = parseFloat(clientInwardForm.qty);
@@ -1692,24 +1800,29 @@ function App() {
   };
 
   // Admin Reject / Cancel a PENDING arrival request
-  const handleRejectInwardRequest = async (req) => {
+  const handleRejectInwardRequest = (req) => {
     if (!req) return;
-    if (!window.confirm(`Reject & cancel arrival request ${req.inwardNo} (${req.product} • ${req.qty} ${req.unit})?`)) {
-      return;
-    }
+    openConfirmDialog({
+      title: 'Reject Arrival Request?',
+      message: `Reject & cancel arrival request ${req.inwardNo} (${req.product} • ${req.qty} ${req.unit})?`,
+      icon: '⚠️',
+      confirmText: 'Reject Request',
+      tone: 'danger',
+      onConfirm: async () => {
+        setInwardRequests(prev => prev.map(r => r.id === req.id ? { ...r, status: 'REJECTED' } : r));
+        if (acceptingRequest?.id === req.id) {
+          setAcceptingRequest(null);
+        }
 
-    setInwardRequests(prev => prev.map(r => r.id === req.id ? { ...r, status: 'REJECTED' } : r));
-    if (acceptingRequest?.id === req.id) {
-      setAcceptingRequest(null);
-    }
-
-    try {
-      await supabase.from('inward_requests').update({ status: 'REJECTED' }).eq('id', req.id);
-      await loadSupabaseData(activeLogistics.id, { force: true });
-      showToast(`Rejected arrival request ${req.inwardNo}.`, 'info');
-    } catch (err) {
-      console.warn('Supabase reject inward notice:', err);
-    }
+        try {
+          await supabase.from('inward_requests').update({ status: 'REJECTED' }).eq('id', req.id);
+          await loadSupabaseData(activeLogistics.id, { force: true });
+          showToast(`Rejected arrival request ${req.inwardNo}.`, 'info');
+        } catch (err) {
+          console.warn('Supabase reject inward notice:', err);
+        }
+      }
+    });
   };
 
   // Admin Edit Delivery Note Handlers
@@ -1892,6 +2005,226 @@ function App() {
     }
   };
 
+  const handleDeleteInwardRecord = (req) => {
+    if (!req) return;
+    const label = req.grnNo || req.inwardNo || req.product || 'this inward record';
+    openConfirmDialog({
+      title: 'Move to Trash?',
+      message: `Move ${label} to Trash? You can restore it anytime from Trash.`,
+      icon: '🗑️',
+      confirmText: 'Move to Trash',
+      tone: 'danger',
+      onConfirm: async () => {
+        moveToTrash('inward', req, {
+          label: req.grnNo || req.inwardNo || 'Inward Record',
+          subLabel: [req.product, req.brand, req.expectedDate || req.createdAt].filter(Boolean).join(' • '),
+          qty: req.qty,
+          unit: req.unit
+        });
+        setInwardRequests(prev => prev.filter(r => r.id !== req.id));
+        if (editingInwardRecord && editingInwardRecord.id === req.id) {
+          setEditingInwardRecord(null);
+        }
+        if (issuedInwardReceipt && issuedInwardReceipt.id === req.id) {
+          setIssuedInwardReceipt(null);
+        }
+
+        try {
+          if (typeof req.id === 'string' && req.id.length > 10) {
+            const { error } = await supabase.from('inward_requests').delete().eq('id', req.id);
+            if (error) throw error;
+          }
+          showToast('Moved to Trash. You can restore it anytime from Trash.', 'success');
+        } catch (err) {
+          console.warn('Supabase inward delete notice:', err);
+          showToast('Moved to Trash locally, but failed to sync database delete.', 'warning');
+        }
+      }
+    });
+  };
+
+  const handleDeleteDeliveryNote = (dc) => {
+    if (!dc) return;
+    const label = dc.dcNo || dc.customerName || 'this delivery note';
+    openConfirmDialog({
+      title: 'Move to Trash?',
+      message: `Move ${label} to Trash? You can restore it anytime from Trash.`,
+      icon: '🗑️',
+      confirmText: 'Move to Trash',
+      tone: 'danger',
+      onConfirm: async () => {
+        moveToTrash('delivery', dc, {
+          label: dc.dcNo || 'Delivery Note',
+          subLabel: [dc.customerName || dc.destination, dc.dcDate].filter(Boolean).join(' • '),
+          qty: dc.totalQty,
+          unit: activeLogistics?.id === 'kern' ? 'BOX' : 'BAGS'
+        });
+        setChallanHistory(prev => prev.filter(c => c.id !== dc.id));
+        if (editingDeliveryNote && editingDeliveryNote.id === dc.id) {
+          setEditingDeliveryNote(null);
+        }
+        if (issuedChallan && issuedChallan.id === dc.id) {
+          setIssuedChallan(null);
+        }
+
+        try {
+          if (typeof dc.id === 'string' && dc.id.length > 10) {
+            await supabase.from('delivery_note_items').delete().eq('delivery_note_id', dc.id);
+            const { error } = await supabase.from('delivery_notes').delete().eq('id', dc.id);
+            if (error) throw error;
+          }
+          showToast('Moved to Trash. You can restore it anytime from Trash.', 'success');
+        } catch (err) {
+          console.warn('Supabase delivery note delete notice:', err);
+          showToast('Moved to Trash locally, but failed to sync database delete.', 'warning');
+        }
+      }
+    });
+  };
+
+  const handleRestoreFromTrash = async (trashItem) => {
+    if (!trashItem?.record) return;
+    const rec = trashItem.record;
+
+    try {
+      if (trashItem.sourceType === 'stock') {
+        let restored = { ...rec };
+        const { data, error } = await supabase
+          .from('warehouse_stocks')
+          .insert([{
+            logistics_id: activeLogistics.id,
+            client_name: rec.clientName || '',
+            doc_no: rec.docNo || '',
+            grn_no: rec.grnNo || '',
+            in_date: rec.inDate || '',
+            product: rec.product || '',
+            category: rec.category || '',
+            brand: rec.brand || '',
+            variety: rec.variety || '',
+            wh_location: rec.whLocation || '',
+            lot_no: rec.lotNo || '',
+            count: rec.count || '',
+            sub_uom: rec.subUom || '',
+            rate_type: rec.rateType || 'Weekly',
+            qty: Number(rec.qty) || 0,
+            unit: rec.unit || 'BOX',
+            weight_kg: Number(rec.weightKg) || 0
+          }])
+          .select('id')
+          .single();
+        if (error) throw error;
+        if (data?.id) restored.id = data.id;
+        setStocks(prev => [restored, ...prev]);
+      } else if (trashItem.sourceType === 'inward') {
+        let restored = { ...rec };
+        const { data, error } = await supabase
+          .from('inward_requests')
+          .insert([{
+            logistics_id: activeLogistics.id,
+            inward_no: rec.inwardNo || '',
+            grn_no: rec.grnNo || '',
+            wh_location: rec.whLocation || '',
+            client_name: rec.clientName || '',
+            product: rec.product || '',
+            category: rec.category || '',
+            brand: rec.brand || '',
+            variety: rec.variety || '',
+            qty: Number(rec.qty) || 0,
+            unit: rec.unit || 'BOX',
+            weight_kg: Number(rec.weightKg) || 0,
+            vehicle_no: rec.vehicleNo || '',
+            driver_phone: rec.driverPhone || '',
+            expected_date: rec.expectedDate || '',
+            doc_no: rec.docNo || '',
+            remarks: rec.remarks || '',
+            status: rec.status || 'ACCEPTED'
+          }])
+          .select('id')
+          .single();
+        if (error) throw error;
+        if (data?.id) restored.id = data.id;
+        setInwardRequests(prev => [restored, ...prev]);
+      } else if (trashItem.sourceType === 'delivery') {
+        let restored = { ...rec };
+        const { data: noteData, error: noteErr } = await supabase
+          .from('delivery_notes')
+          .insert([{
+            logistics_id: activeLogistics.id,
+            dc_no: rec.dcNo || '',
+            dc_date: rec.dcDate || '',
+            customer_name: rec.customerName || '',
+            address: rec.address || '',
+            contact_person: rec.contactPerson || '',
+            contact_no: rec.contactNo || '',
+            destination: rec.destination || '',
+            prepared_by: rec.preparedBy || 'ADMIN',
+            vehicle_no: rec.vehicleNo || '',
+            gate_in_no: rec.gateInNo || '',
+            total_qty: Number(rec.totalQty) || 0
+          }])
+          .select('id')
+          .single();
+        if (noteErr) throw noteErr;
+        if (noteData?.id) {
+          restored.id = noteData.id;
+          if (Array.isArray(rec.items) && rec.items.length > 0) {
+            const noteItems = rec.items.map(it => ({
+              delivery_note_id: noteData.id,
+              grn_no: it.grnNo || '',
+              brand: it.brand || '',
+              product: it.product || '',
+              variety: it.variety || '',
+              lot_no: it.lotNo || '',
+              count: it.count || '',
+              wh_location: it.whLocation || '',
+              dispatched_qty: Number(it.selectedQty ?? it.dispatchedQty ?? rec.totalQty) || 0,
+              unit: it.unit || 'BOX',
+              rate_type: it.rateType || 'Weekly'
+            }));
+            const { error: itemsErr } = await supabase.from('delivery_note_items').insert(noteItems);
+            if (itemsErr) throw itemsErr;
+          }
+        }
+        setChallanHistory(prev => [restored, ...prev]);
+      }
+
+      setTrashRecords(prev => prev.filter(t => t.trashId !== trashItem.trashId));
+      showToast('Record restored successfully!', 'success');
+    } catch (err) {
+      console.warn('Restore from trash notice:', err);
+      showToast('Failed to restore record to database.', 'error');
+    }
+  };
+
+  const handleDeleteForeverFromTrash = (trashId) => {
+    openConfirmDialog({
+      title: 'Delete Permanently?',
+      message: 'Permanently delete this record from Trash? This cannot be undone.',
+      icon: '⚠️',
+      confirmText: 'Delete Forever',
+      tone: 'danger',
+      onConfirm: () => {
+        setTrashRecords(prev => prev.filter(t => t.trashId !== trashId));
+        showToast('Record permanently deleted from Trash.', 'success');
+      }
+    });
+  };
+
+  const handleEmptyTrash = () => {
+    if (trashRecords.length === 0) return;
+    openConfirmDialog({
+      title: 'Empty Trash?',
+      message: `Permanently delete all ${trashRecords.length} items in Trash? This cannot be undone.`,
+      icon: '⚠️',
+      confirmText: 'Empty Trash',
+      tone: 'danger',
+      onConfirm: () => {
+        setTrashRecords([]);
+        showToast('Trash emptied.', 'success');
+      }
+    });
+  };
+
   const handleDownloadPdf = () => {
     const element = document.getElementById('challan-doc-sheet');
     if (!element) return;
@@ -2017,13 +2350,20 @@ function App() {
 
   // Reset to initial sample data
   const handleResetSampleData = () => {
-    if (window.confirm('Reset all inventory and challan records to default Hera sample data?')) {
-      setStocks(INITIAL_STOCKS);
-      setChallanHistory([]);
-      localStorage.removeItem('hera_stocks');
-      localStorage.removeItem('hera_challans');
-      alert('Sample data restored successfully!');
-    }
+    openConfirmDialog({
+      title: 'Reset Sample Data?',
+      message: 'Reset all inventory and challan records to default Hera sample data?',
+      icon: '🔄',
+      confirmText: 'Reset Data',
+      tone: 'danger',
+      onConfirm: () => {
+        setStocks(INITIAL_STOCKS);
+        setChallanHistory([]);
+        localStorage.removeItem('hera_stocks');
+        localStorage.removeItem('hera_challans');
+        showToast('Sample data restored successfully!', 'success');
+      }
+    });
   };
 
   // Filter & sort stocks by GRN number (Admin & Client, Hera & Kern)
@@ -2220,6 +2560,7 @@ function App() {
 
         {/* Global Toast Notification */}
         {renderToast()}
+        {confirmDialog && renderConfirmDialogModal()}
 
         {/* PWA Mobile Web App Install Banner */}
         {renderInstallBanner()}
@@ -2447,6 +2788,7 @@ function App() {
             logisticsId={activeLogistics.id}
             onSaveBulkProducts={handleBulkAddProducts}
             onBack={() => navigateToTab('adminInventory')}
+            onAlert={(msg) => openAlertDialog({ title: 'Missing Details', message: msg, icon: '⚠️', tone: 'warning' })}
           />
         )}
 
@@ -2740,6 +3082,8 @@ function App() {
                     else if (row.sourceType === 'stock') handleOpenEditInward(row.sourceRecord);
                     else if (row.sourceType === 'delivery') handleOpenEditDeliveryNote(row.sourceRecord);
                   }}
+                  trashCount={trashRecords.length}
+                  onOpenTrash={() => setShowTrashModal(true)}
                 />
               ) : reportSubTab === 'stockReport' ? (
                 activeLogistics.id === 'kern' ? (
@@ -3057,10 +3401,12 @@ function App() {
         {showPinModal && renderPinManagementModal()}
         {editingDeliveryNote && renderEditDeliveryNoteModal()}
         {editingInwardRecord && renderEditInwardModal()}
+        {showTrashModal && renderTrashModal()}
         {showReportDownloadConfirm && renderReportDownloadConfirmModal()}
 
         {/* Global Toast Notification */}
         {renderToast()}
+        {confirmDialog && renderConfirmDialogModal()}
 
         {/* PWA Mobile Web App Install Banner */}
         {renderInstallBanner()}
@@ -3262,6 +3608,7 @@ function App() {
           onSaveBulkProducts={handleBulkAddProducts}
           onBack={() => navigateToTab('clientInventory')}
           isClientRequest={true}
+          onAlert={(msg) => openAlertDialog({ title: 'Missing Details', message: msg, icon: '⚠️', tone: 'warning' })}
         />
       )}
 
@@ -3725,6 +4072,7 @@ function App() {
 
       {/* Global Toast Notification */}
       {renderToast()}
+      {confirmDialog && renderConfirmDialogModal()}
 
       {/* PWA Mobile Web App Install Banner */}
       {renderInstallBanner()}
@@ -5435,15 +5783,252 @@ function App() {
               ))}
             </div>
 
-            <div className="modal-actions" style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button type="button" className="btn-hero-secondary" onClick={() => setEditingInwardRecord(null)}>
-                Cancel
+            <div className="modal-actions" style={{ marginTop: '18px', paddingTop: '14px', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-hero-secondary"
+                style={{ color: '#B91C1C', borderColor: '#FECACA', background: '#FEF2F2' }}
+                disabled={isSavingInward}
+                onClick={() => handleDeleteInwardRecord(editingInwardRecord)}
+              >
+                🗑️ Delete Record
               </button>
-              <button type="submit" className="btn-hero-primary" style={{ background: '#1E40AF', borderColor: '#1E40AF' }} disabled={isSavingInward}>
-                {isSavingInward ? 'Saving...' : '💾 Save Changes'}
-              </button>
+              <div style={{ display: 'flex', gap: '10px' }}>
+                <button type="button" className="btn-hero-secondary" onClick={() => setEditingInwardRecord(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn-hero-primary" style={{ background: '#1E40AF', borderColor: '#1E40AF' }} disabled={isSavingInward}>
+                  {isSavingInward ? 'Saving...' : '💾 Save Changes'}
+                </button>
+              </div>
             </div>
           </form>
+        </div>
+      </div>
+    );
+  }
+
+  function renderTrashModal() {
+    if (!showTrashModal) return null;
+    const typeColors = {
+      inward: { bg: '#DCFCE7', color: '#166534', label: 'INWARD' },
+      stock: { bg: '#DBEAFE', color: '#1E40AF', label: 'STOCK' },
+      delivery: { bg: '#FEE2E2', color: '#991B1B', label: 'DELIVERY' }
+    };
+
+    return (
+      <div className="modal-backdrop" onClick={() => setShowTrashModal(false)}>
+        <div className="modal-card wide-modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '700px' }}>
+          <div className="dispatch-modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
+            <div>
+              <h2 className="modal-title" style={{ margin: 0, fontSize: '1.2rem', textAlign: 'left' }}>
+                🗑️ Trash ({trashRecords.length})
+              </h2>
+              <p className="modal-sub-clean" style={{ margin: '3px 0 0', fontSize: '0.78rem', color: '#64748B', textAlign: 'left' }}>
+                Restore mistakenly deleted records back to your database or delete them permanently
+              </p>
+            </div>
+            <button className="modal-close-icon" onClick={() => setShowTrashModal(false)}>✕</button>
+          </div>
+
+          {trashRecords.length === 0 ? (
+            <div className="empty-cart-card" style={{ padding: '36px 20px', margin: '8px 0' }}>
+              <div className="empty-icon">🗑️</div>
+              <h3>Trash is Empty</h3>
+              <p>Deleted inward, stock, and delivery records will appear here so you can restore them.</p>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '55vh', overflowY: 'auto', paddingRight: '2px' }}>
+              {trashRecords.map((item) => {
+                const badge = typeColors[item.sourceType] || typeColors.inward;
+                const deletedTime = item.deletedAt
+                  ? new Date(item.deletedAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+                  : '';
+                return (
+                  <div
+                    key={item.trashId}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '10px',
+                      padding: '12px 14px',
+                      borderRadius: '12px',
+                      border: '1px solid #E2E8F0',
+                      background: '#F8FAFC'
+                    }}
+                  >
+                    <div style={{ minWidth: '200px', flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.68rem', fontWeight: '800', padding: '2px 7px', borderRadius: '6px', background: badge.bg, color: badge.color }}>
+                          {badge.label}
+                        </span>
+                        <strong style={{ fontSize: '0.9rem', color: '#0F172A' }}>{item.label}</strong>
+                        <span style={{ fontSize: '0.78rem', fontWeight: '700', color: '#0F766E' }}>
+                          {Number(item.qty || 0).toLocaleString('en-IN')} {item.unit}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '4px' }}>
+                        {item.subLabel}
+                      </div>
+                      {deletedTime && (
+                        <div style={{ fontSize: '0.7rem', color: '#94A3B8', marginTop: '2px' }}>
+                          Deleted: {deletedTime}
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreFromTrash(item)}
+                        style={{
+                          padding: '7px 12px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          background: '#0F766E',
+                          color: '#FFFFFF',
+                          fontSize: '0.78rem',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ♻️ Restore
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteForeverFromTrash(item.trashId)}
+                        style={{
+                          padding: '7px 10px',
+                          borderRadius: '8px',
+                          border: '1px solid #FECACA',
+                          background: '#FEF2F2',
+                          color: '#B91C1C',
+                          fontSize: '0.78rem',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Delete Forever
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="modal-actions" style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+            {trashRecords.length > 0 ? (
+              <button
+                type="button"
+                className="btn-hero-secondary"
+                style={{ color: '#B91C1C', borderColor: '#FECACA', background: '#FEF2F2' }}
+                onClick={handleEmptyTrash}
+              >
+                Empty Trash
+              </button>
+            ) : (
+              <span />
+            )}
+            <button type="button" className="btn-hero-secondary" onClick={() => setShowTrashModal(false)}>
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  function renderConfirmDialogModal() {
+    if (!confirmDialog) return null;
+    const toneBtnColor =
+      confirmDialog.tone === 'danger'
+        ? '#DC2626'
+        : confirmDialog.tone === 'warning'
+          ? '#D97706'
+          : '#1E40AF';
+
+    return (
+      <div
+        className="modal-backdrop"
+        style={{ zIndex: 9999 }}
+        onClick={() => setConfirmDialog(null)}
+      >
+        <div
+          className="modal-card"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            maxWidth: '420px',
+            width: '92%',
+            padding: '22px',
+            borderRadius: '16px',
+            textAlign: 'left'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+            <div
+              style={{
+                width: '40px',
+                height: '40px',
+                borderRadius: '12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontSize: '1.25rem',
+                flexShrink: 0,
+                background:
+                  confirmDialog.tone === 'danger'
+                    ? '#FEF2F2'
+                    : confirmDialog.tone === 'warning'
+                      ? '#FFFBEB'
+                      : '#EFF6FF'
+              }}
+            >
+              {confirmDialog.icon || 'ℹ️'}
+            </div>
+            <div style={{ flex: 1 }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', color: '#0F172A' }}>
+                {confirmDialog.title}
+              </h3>
+              <p
+                style={{
+                  margin: '6px 0 0',
+                  fontSize: '0.86rem',
+                  lineHeight: '1.45',
+                  color: '#475569',
+                  whiteSpace: 'pre-line'
+                }}
+              >
+                {confirmDialog.message}
+              </p>
+            </div>
+          </div>
+
+          <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+            {!confirmDialog.isAlert && (
+              <button
+                type="button"
+                className="btn-hero-secondary"
+                onClick={() => setConfirmDialog(null)}
+              >
+                {confirmDialog.cancelText || 'Cancel'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-hero-primary"
+              style={{ background: toneBtnColor, borderColor: toneBtnColor }}
+              onClick={() => {
+                const action = confirmDialog.onConfirm;
+                setConfirmDialog(null);
+                if (action) action();
+              }}
+            >
+              {confirmDialog.confirmText || 'OK'}
+            </button>
+          </div>
         </div>
       </div>
     );

@@ -17,7 +17,7 @@ const createEmptyRow = (logisticsId, prevRow = null) => ({
   qty: ''
 });
 
-export function AddProductsPanel({ logisticsId, onSaveBulkProducts, onBack, isClientRequest = false }) {
+export function AddProductsPanel({ logisticsId, onSaveBulkProducts, onBack, isClientRequest = false, onAlert }) {
   const [entryMode, setEntryMode] = useState('rows'); // 'rows' | 'bulk'
   const [rows, setRows] = useState(() => [createEmptyRow(logisticsId)]);
   const [bulkText, setBulkText] = useState('');
@@ -89,7 +89,7 @@ export function AddProductsPanel({ logisticsId, onSaveBulkProducts, onBack, isCl
     e.preventDefault();
     const valid = rows.filter((r) => r.product.trim() && Number(r.qty) > 0);
     if (valid.length === 0) {
-      alert('Please enter at least one Product Name and Closing Qty.');
+      if (onAlert) onAlert('Please enter at least one Product Name and Closing Qty.');
       return;
     }
     setIsSaving(true);
@@ -105,7 +105,7 @@ export function AddProductsPanel({ logisticsId, onSaveBulkProducts, onBack, isCl
 
   const handleSubmitBulk = async () => {
     if (parsedBulkRows.length === 0) {
-      alert('No valid rows found. Please paste Excel/CSV rows with Product and Closing Qty.');
+      if (onAlert) onAlert('No valid rows found. Please paste Excel/CSV rows with Product and Closing Qty.');
       return;
     }
     setIsSaving(true);
